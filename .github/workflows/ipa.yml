@@ -1,0 +1,97 @@
+name: Build iPhone test app
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: write # pushes the finished app and pictures to their branches
+concurrency:
+  group: ipa
+  cancel-in-progress: true
+env:
+  GODOT: https://github.com/godotengine/godot-builds/releases/download/3.5.1-stable
+jobs:
+  export:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # the check reads the whole history
+      - run: python3 tools/check_public.py
+      - name: Turn the project into an Xcode project
+        run: |
+          curl -sSfLO $GODOT/Godot_v3.5.1-stable_linux_headless.64.zip
+          curl -sSfLO $GODOT/Godot_v3.5.1-stable_export_templates.tpz
+          sha512sum -c <<'S'
+          9f7a7101aa3985b1662a9b30f3e9b3a1add9b114e4212faac126329c3bb284620fb4e98cdbc5c652383d897e5e18ce7602abba8cf601650f994c7dd45b7b9781  Godot_v3.5.1-stable_linux_headless.64.zip
+          3ddf9ce76393ab8284105bcc7faa6102915e46ba7dee951374a9d120a9f4ab876f0162e7d503c5e67f1ac6953c9db16f7e511dfd0e1531aea91b2441837d5782  Godot_v3.5.1-stable_export_templates.tpz
+          S
+          unzip -q Godot_v3.5.1-stable_linux_headless.64.zip
+          t=~/.local/share/godot/templates/3.5.1.stable && mkdir -p $t build
+          unzip -qj Godot_v3.5.1-stable_export_templates.tpz templates/iphone.zip templates/version.txt -d $t
+          ./Godot_v3.5.1-stable_linux_headless.64 --path app --export iOS "$PWD/build/Yomi.ipa" 2>&1 | tee export.log
+          test -s build/Yomi.pck
+          tar czf xcode.tgz build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: xcode
+          path: xcode.tgz
+          retention-days: 1
+  ios:
+    needs: export
+    runs-on: macos-15-intel
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@v4
+        with:
+          name: xcode
+      - name: Build the unsigned app
+        run: |
+          mkdir out && tar xzf xcode.tgz && xcodebuild -version | tee out/xcode.txt
+          build() { # sdk, processor
+            xcodebuild -project build/Yomi.xcodeproj -target Yomi -configuration Release -sdk $1 ARCHS=$2 VALID_ARCHS=$2 ONLY_ACTIVE_ARCH=NO \
+              IPHONEOS_DEPLOYMENT_TARGET=15.0 SYMROOT="$PWD/products" OBJROOT="$PWD/objects" \
+              CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY= CODE_SIGN_ENTITLEMENTS= build > out/$1.log 2>&1 \
+              || { grep -E 'error|Undefined|ld:' out/$1.log | head -40; tail -30 out/$1.log; return 1; }
+          }
+          build iphoneos arm64
+          mkdir Payload && cp -R products/Release-iphoneos/Yomi.app Payload/
+          lipo -info Payload/Yomi.app/Yomi | tee -a out/xcode.txt
+          zip -qry Yomi.ipa Payload
+          python3 tools/check_public.py Yomi.ipa
+          build iphonesimulator x86_64
+      - name: Save the app to the ipa branch
+        run: |
+          mkdir ipa && cp Yomi.ipa ipa/ && cd ipa && git init -q -b ipa && git add -A
+          git -c user.name="YOMI build" -c user.email="build@localhost" commit -qm "Build of $GITHUB_SHA"
+          git push -qf "https://x-access-token:${{ github.token }}@github.com/$GITHUB_REPOSITORY" ipa
+      - name: Run it in the Simulator
+        run: |
+          xcrun simctl list devices available > out/devices.txt
+          sim=$(grep -m1 -E 'iPhone 1[67] Pro \(' out/devices.txt | grep -oE '[0-9A-F-]{36}')
+          app=products/Release-iphonesimulator/Yomi.app
+          xcrun simctl boot $sim && xcrun simctl bootstatus $sim -b > /dev/null
+          xcrun simctl install $sim $app
+          for n in 1 2; do # the second start must show launch number 2
+            xcrun simctl launch --console-pty --terminate-running-process $sim com.oliververnoum.yomiport --demo > out/run$n.log 2>&1 &
+            for i in $(seq 40); do grep -q 'demo taps' out/run$n.log && break; sleep 3; done
+            sleep 3
+            xcrun simctl io $sim screenshot out/run$n.png
+            xcrun simctl terminate $sim com.oliververnoum.yomiport || true
+            cat out/run$n.log
+          done
+          sleep 3; xcrun simctl io $sim screenshot out/home.png
+          grep -q 'launches=1 save=ok' out/run1.log
+          grep -q 'launches=2 save=ok' out/run2.log
+          grep -q 'taps=2 fingers=2 sound=True' out/run2.log
+      - name: Save the pictures to the shots branch
+        if: always()
+        run: |
+          mkdir -p out && cp ~/Library/Logs/DiagnosticReports/*.ips out/ 2>/dev/null || true
+          cd out && git init -q -b shots && git add -A
+          git -c user.name="YOMI build" -c user.email="build@localhost" commit -qm "Pictures of $GITHUB_SHA"
+          git push -qf "https://x-access-token:${{ github.token }}@github.com/$GITHUB_REPOSITORY" shots

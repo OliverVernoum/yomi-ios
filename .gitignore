@@ -1,0 +1,9 @@
+.import/
+build/
+out/
+*.ipa
+*.pck
+*.dll
+*.so
+*.dylib
+*.zip
