@@ -29,7 +29,7 @@ func _ready():
 func check_fights():
 	var check = preload("res://check.gd").new()
 	var maths = load("res://fight/FixedMath.gdns").new()
-	if maths == null:
+	if maths == null or !maths.has_method("add"):
 		return "ERROR not loaded"
 	var start = OS.get_ticks_msec()
 	var maths_ok = check.maths(maths, 300) == check.MATHS
