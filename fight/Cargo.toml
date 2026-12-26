@@ -1,0 +1,21 @@
+[package]
+name = "tbfg"
+version = "0.1.0"
+edition = "2021"
+description = "Fixed-point maths and movement for a turn-based fighting game"
+
+[lib]
+crate-type = ["cdylib", "staticlib"]
+
+# These exact versions: another version could round differently, and online matches would drift apart.
+[dependencies]
+gdnative = "=0.11.3"
+fixed = "=1.19.0"
+fixed-sqrt = "=0.2.5"
+fixed_trigonometry = "=0.4.4"
+
+[lints.rust]
+unexpected_cfgs = "allow"
+
+[profile.release]
+strip = "debuginfo"

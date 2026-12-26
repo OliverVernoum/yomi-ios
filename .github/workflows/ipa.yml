@@ -30,6 +30,7 @@ jobs:
           unzip -q Godot_v3.5.1-stable_linux_headless.64.zip
           t=~/.local/share/godot/templates/3.5.1.stable && mkdir -p $t build
           unzip -qj Godot_v3.5.1-stable_export_templates.tpz templates/iphone.zip templates/version.txt -d $t
+          : > app/fight/libtbfg.a # stand-in: the Mac job builds the real one
           ./Godot_v3.5.1-stable_linux_headless.64 --path app --export iOS "$PWD/build/Yomi.ipa" 2>&1 | tee export.log
           test -s build/Yomi.pck
           tar czf xcode.tgz build
@@ -49,21 +50,29 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: xcode
+      - name: Build our fight library
+        env:
+          IPHONEOS_DEPLOYMENT_TARGET: "15.0"
+        run: |
+          rustup target add aarch64-apple-ios x86_64-apple-ios
+          cd fight
+          for t in aarch64-apple-ios x86_64-apple-ios; do cargo rustc --release --locked --target $t --crate-type staticlib; done
       - name: Build the unsigned app
         run: |
           mkdir out && tar xzf xcode.tgz && xcodebuild -version | tee out/xcode.txt
-          build() { # sdk, processor
+          build() { # sdk, processor, Rust's name for it
+            cp fight/target/$3/release/libtbfg.a build/Yomi/fight/libtbfg.a
             xcodebuild -project build/Yomi.xcodeproj -target Yomi -configuration Release -sdk $1 ARCHS=$2 VALID_ARCHS=$2 ONLY_ACTIVE_ARCH=NO \
               IPHONEOS_DEPLOYMENT_TARGET=15.0 SYMROOT="$PWD/products" OBJROOT="$PWD/objects" \
               CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY= CODE_SIGN_ENTITLEMENTS= build > out/$1.log 2>&1 \
               || { grep -E 'error|Undefined|ld:' out/$1.log | head -40; tail -30 out/$1.log; return 1; }
           }
-          build iphoneos arm64
+          build iphoneos arm64 aarch64-apple-ios
           mkdir Payload && cp -R products/Release-iphoneos/Yomi.app Payload/
           lipo -info Payload/Yomi.app/Yomi | tee -a out/xcode.txt
           zip -qry Yomi.ipa Payload
           python3 tools/check_public.py Yomi.ipa
-          build iphonesimulator x86_64
+          build iphonesimulator x86_64 x86_64-apple-ios
       - name: Save the app to the ipa branch
         run: |
           mkdir ipa && cp Yomi.ipa ipa/ && cd ipa && git init -q -b ipa && git add -A
@@ -76,18 +85,19 @@ jobs:
           app=products/Release-iphonesimulator/Yomi.app
           xcrun simctl boot $sim && xcrun simctl bootstatus $sim -b > /dev/null
           xcrun simctl install $sim $app
+          data=$(xcrun simctl get_app_container $sim com.oliververnoum.yomiport data)
           for n in 1 2; do # the second start must show launch number 2
-            xcrun simctl launch --console-pty --terminate-running-process $sim com.oliververnoum.yomiport --demo > out/run$n.log 2>&1 &
-            for i in $(seq 40); do grep -q 'demo taps' out/run$n.log && break; sleep 3; done
-            sleep 3
+            xcrun simctl launch --terminate-running-process $sim com.oliververnoum.yomiport --demo
+            for i in $(seq 40); do sleep 3; grep -q 'demo taps' $data/Documents/report.txt 2>/dev/null && break; done
             xcrun simctl io $sim screenshot out/run$n.png
-            xcrun simctl terminate $sim com.oliververnoum.yomiport || true
-            cat out/run$n.log
+            mv $data/Documents/report.txt out/run$n.txt
+            cat out/run$n.txt
           done
+          xcrun simctl terminate $sim com.oliververnoum.yomiport
           sleep 3; xcrun simctl io $sim screenshot out/home.png
-          grep -q 'launches=1 save=ok' out/run1.log
-          grep -q 'launches=2 save=ok' out/run2.log
-          grep -q 'taps=2 fingers=2 sound=True' out/run2.log
+          grep -q 'launches=1 save=ok fights=maths ok, movement ok' out/run1.txt
+          grep -q 'launches=2 save=ok fights=maths ok, movement ok' out/run2.txt
+          grep -q 'taps=2 fingers=2 sound=True' out/run2.txt
       - name: Save the pictures to the shots branch
         if: always()
         run: |

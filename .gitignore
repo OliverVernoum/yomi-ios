@@ -7,3 +7,5 @@ out/
 *.so
 *.dylib
 *.zip
+target/
+*.a
