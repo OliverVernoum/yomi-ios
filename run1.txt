@@ -1,0 +1,2 @@
+ready launches=1 save=ok fights=maths ok, movement ok (309 ms) engine=3.5.1-stable (official)
+demo taps=2 fingers=2 sound=True
